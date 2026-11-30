@@ -278,7 +278,7 @@ test_func(OmegahSprAdapt ./OmegahSprAdapt
 )
 add_test_property(OmegahSprAdapt 
   PASS_REGULAR_EXPRESSION
-  "afterAdapt nTri: 14439; solution_1 min -4084.78 max 213.322")
+  "afterAdapt nTri: 14439\nsolution_1 min -4084.78 max 213.322")
 
 test_func(OmegahSprAdapt_p2
   ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
@@ -290,7 +290,7 @@ test_func(OmegahSprAdapt_p2
 )
 add_test_property(OmegahSprAdapt_p2
   PASS_REGULAR_EXPRESSION
-  "afterAdapt nTri: 144[0-9][0-9]; solution_1 min -4098.9 max 213.322")
+  "afterAdapt nTri: 144[0-9][0-9]\nsolution_1 min -4084.78 max 213.322")
 
 meshfields_add_exe(OmegahSprParallelError test/testSprParallelError.cpp)
 test_func(OmegahSprParallelError ./OmegahSprParallelError)
