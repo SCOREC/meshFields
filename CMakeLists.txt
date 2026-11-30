@@ -292,6 +292,12 @@ add_test_property(OmegahSprAdapt_p2
   PASS_REGULAR_EXPRESSION
   "afterAdapt nTri: 144[0-9][0-9]; solution_1 min -4098.9 max 213.322")
 
+meshfields_add_exe(OmegahSprParallelError test/testSprParallelError.cpp)
+test_func(OmegahSprParallelError ./OmegahSprParallelError)
+test_func(OmegahSprParallelError_p2
+  ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+  ./OmegahSprParallelError)
+
 #Code Coverage set up -------------------------------------------------------
 
 option(meshfields_ENABLE_COVERAGE_BUILD "Do a coverage build" OFF)
