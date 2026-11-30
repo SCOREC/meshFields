@@ -96,11 +96,15 @@ public:
     FieldElement estimationField(estimation.mesh.nelems(), estimation.eps_star, shp, map);
     auto eps_star_atPts =
         evaluateStaticLength(estimationField, p);
+    // only owned elements contribute so ghosts are not counted twice
+    const auto owned = estimation.mesh.owned(estimation.mesh.dim());
 
     r = 0;
     Kokkos::parallel_reduce(
         "eval", estimation.mesh.nelems(),
         KOKKOS_LAMBDA(const int &elm, MeshField::Real &r_local) {
+          if (!owned[elm])
+            return;
           const auto first = elm * numPtsPerElem;
           const auto last = first + numPtsPerElem;
           for (auto pt = first; pt < last; pt++) {
@@ -127,6 +131,9 @@ error_par_reduce_impl(EstimationT &estimation, EpsStarT eps_star_atPts,
   const auto meshDim = static_cast<double>(estimation.mesh.dim());
   const auto orderP = static_cast<double>(estimation.recovered_order);
   const auto &eps = estimation.eps;
+  // errorNorm is computed for all elements, but only owned elements
+  // contribute to the sum so ghosts are not counted twice
+  const auto owned = estimation.mesh.owned(estimation.mesh.dim());
   MeshField::Real r = 0;
   Kokkos::parallel_reduce(
       "eval", estimation.mesh.nelems(),
@@ -143,8 +150,9 @@ error_par_reduce_impl(EstimationT &estimation, EpsStarT eps_star_atPts,
           sum += (diff * diff) * wPt * dVPt;
         }
         assert(sum > 0);
-        r_local += Kokkos::pow(Kokkos::sqrt(sum),
-                               ((2 * meshDim) / (2 * orderP + meshDim)));
+        if (owned[elm])
+          r_local += Kokkos::pow(Kokkos::sqrt(sum),
+                                 ((2 * meshDim) / (2 * orderP + meshDim)));
         errorNorm(elm) =
             Kokkos::pow(Kokkos::sqrt(sum), -(2 / (2 * orderP + meshDim)));
       },
@@ -273,8 +281,7 @@ template <typename EstimationT, typename OmegahMeshField, typename FieldElement>
 std::tuple<Kokkos::View<MeshField::Real *>, MeshField::Real>
 getSprSizeField(EstimationT &e, OmegahMeshField &omf, FieldElement &coordFe) {
   Error errorIntegrator(e, omf);
-  errorIntegrator.process(
-      coordFe); // FIXME - needs to sync results across processes
+  errorIntegrator.process(coordFe);
   computeSizeFactor(e, omf, coordFe, errorIntegrator);
   getElementSizeField(e, errorIntegrator);
   return {averageToVertex(e.mesh, e.element_size), errorIntegrator.r};
