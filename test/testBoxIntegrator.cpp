@@ -38,7 +38,7 @@ public:
           const auto x = globalCoords(ent, 0);
           const auto y = globalCoords(ent, 1);
           const auto z = globalCoords.extent(1) == 3 ? globalCoords(ent, 2) : 1;
-          integ += w(ent) * x * dV(ent);
+          integ += w(ent % w.extent(0)) * x * dV(ent);
         },
         integral);
   }
