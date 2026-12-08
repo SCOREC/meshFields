@@ -55,11 +55,13 @@ public:
   int recovered_order;
   /* the input field consisting of values of a key
      quantity at integration points (stress or strain, for example).
-     this field is related to integration_order */
+     this field is related to integration_order.
+     must be synchronized across processes */
   Omega_h::Reals eps;
   /* the recovered field, consisting of nodal values
      of the quantity of interest.
-     this uses a Lagrange basis of recovered_order */
+     this uses a Lagrange basis of recovered_order.
+     must be synchronized across processes */
   ShapeField &eps_star;
   /* the acceptable margin of error, expressed as a factor
      greater than zero.
@@ -245,6 +247,13 @@ averageToVertex(Omega_h::Mesh &mesh,
         const auto numUpElms = v2e_offsets[vtx + 1] - v2e_offsets[vtx];
         sizeField(vtx) = s / numUpElms;
       });
+  // owned vertices have all upward elements (see getSprSizeField), so
+  // copy their averages to the non-owned vertices
+  const auto synced =
+      mesh.sync_array(Omega_h::VERT, Omega_h::Read<MeshField::Real>(
+                                         Omega_h::Write<MeshField::Real>(sizeField)),
+                      1);
+  Kokkos::deep_copy(sizeField, synced.view());
   return sizeField;
 }
 
@@ -264,7 +273,10 @@ averageToVertex(Omega_h::Mesh &mesh,
  *
  * @param e (In) The estimation object containing the mesh, input field (eps),
  *               recovered field (eps_star), tolerance, and storage for
- *               intermediate results
+ *               intermediate results. eps and eps_star must be
+ *               synchronized so that ghost copies have the owner's values;
+ *               the element sizes on ghosts are computed from them and are
+ *               not synchronized
  * @param omf (In) The Omega_h mesh field object used for evaluating fields at
  *                 integration points
  * @param coordFe (In) The coordinate field element used for integration over
@@ -280,6 +292,9 @@ averageToVertex(Omega_h::Mesh &mesh,
 template <typename EstimationT, typename OmegahMeshField, typename FieldElement>
 std::tuple<Kokkos::View<MeshField::Real *>, MeshField::Real>
 getSprSizeField(EstimationT &e, OmegahMeshField &omf, FieldElement &coordFe) {
+  // element values are averaged to vertices, so owned vertices need all
+  // their upward elements (serial or ghosted mesh)
+  OMEGA_H_CHECK(e.mesh.have_all_upward());
   Error errorIntegrator(e, omf);
   errorIntegrator.process(coordFe);
   computeSizeFactor(e, omf, coordFe, errorIntegrator);

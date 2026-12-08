@@ -72,7 +72,7 @@ Reals getEffectiveStrainRate(Mesh &mesh) {
 }
 
 Reals recoverLinearStrain(Mesh &mesh, Reals effectiveStrain) {
-  return project_by_fit(&mesh, effectiveStrain);
+  return mesh.sync_array(VERT, project_by_fit(&mesh, effectiveStrain), 1);
 }
 
 Reals getElementCentroids(Mesh &mesh, Reals vtxCoords) {
