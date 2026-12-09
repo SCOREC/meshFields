@@ -1,7 +1,8 @@
 #ifndef MESHFIELD_SHAPE_H
 #define MESHFIELD_SHAPE_H
 #include <MeshField_Defines.hpp>
-
+#include <KokkosBatched_Getrf.hpp>
+#include <KokkosBatched_Getrs.hpp>
 /**
  * @file MeshField_Shape.hpp
  * @brief Shape function definitions for finite element analysis
@@ -101,7 +102,7 @@ struct LinearEdgeShape {
   static const size_t meshEntDim = 1;       ///< Mesh entity dimension (1D)
   constexpr static Mesh_Topology DofHolders[1] = {Vertex}; ///< DOFs located at vertices
   constexpr static size_t Order = 1;        ///< Polynomial order (linear)
-
+  constexpr static size_t numComponentsPerShape = 1;
   /**
    * @brief Get parametric coordinates of element nodes
    * @return Array of node coordinates: [node0_xi, node1_xi]
@@ -166,7 +167,7 @@ struct LinearTriangleShape {
   static const size_t meshEntDim = 2;                       ///< Mesh entity dimension (2D)
   constexpr static Mesh_Topology DofHolders[1] = {Vertex};  ///< DOFs located at vertices
   constexpr static size_t Order = 1;                        ///< Polynomial order (linear)
-
+  constexpr static size_t numComponentsPerShape = 1;
   /**
    * @brief Get parametric coordinates of element nodes
    * @return Array of node coordinates: [node0_xi0, node0_xi1, node1_xi0, node1_xi1, ...]
@@ -215,6 +216,170 @@ struct LinearTriangleShape {
     // clang-format on
   }
 };
+/*
+template <size_t k, size_t kn> struct CalcDimNum {
+  static constexpr size_t value = kn * CalcDimNum<k, kn - 1>::value;
+};
+template <size_t k> struct CalcDimNum<k, k> {
+  static constexpr size_t value = k * (k + 2);
+};
+template <size_t n> struct CalcDimDen {
+  static constexpr size_t value = n * CalcDimDen<n - 1>::value;
+};
+template<> struct CalcDimDen<1> {
+  static constexpr size_t value = 1;
+};
+template <size_t n, size_t k> struct CalcDim {
+  static constexpr size_t value = CalcDimNum<k + 2, k + n>::value / CalcDimDen<n - 1>::value;
+};
+*/
+
+
+template <size_t order>
+struct NedelecTriangle {
+  static const size_t numNodes = order * (order + 2);
+  static const size_t meshEntDim = 2;
+  constexpr static Mesh_Topology DofHolders[] = []() {
+    if constexpr (order > 1) {
+        return std::array<Mesh_Topology, 2>{Edge, Triangle};
+    } else {
+        return std::array<Mesh_Topology, 1>{Edge};
+    }
+}();
+  constexpr static size_t Order = order;
+  constexpr static size_t numComponentsPerShape = 2;
+  Kokkos::View<Real **> coeffs;
+  KOKKOS_INLINE_FUNCTION
+  Real factorial(int n) const {
+    unsigned long long result = 1;
+    for (int i = 2; i <= n; ++i) {
+      result *= i;
+    }
+    return result;
+  }
+  
+NedelecTriangle() : coeffs("coeffs", numNodes, numNodes) {
+    auto hostDual = Kokkos::create_mirror_view(coeffs);
+    for (int row = 0; row < order; ++row) {
+      int col = 0;
+      for (int deg = 0; deg < order; ++deg) {
+        for (int i = 0; i <= deg; ++i) {
+          int j = deg - i;
+          if (j == 0)
+            hostDual(row, col) = 1.0 / (row + i + 1);
+          hostDual(order + row, col) = factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
+	        col++;
+	        if (i == 0)
+            hostDual(row + 2 * order, col) = 1.0 / (row + j + 1);
+          hostDual(row + order, col) = -factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
+          col++;
+        }
+      }
+      for (int i = 0; i < order; ++i) {
+        int j = order - 1 - i;
+        hostDual(row + order, col) = -factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
+	col++;
+      }
+    }
+    if (order > 1) {
+      int row = 3 * order;
+      int rowIndex = 0;
+      for (int deg = 0; deg < order - 1; ++deg) {
+        for (int qX = 0; qX <= deg; ++qX) {
+          int qY = deg - qX;
+          int col = 0;
+          for (int i = 0; i < order; ++i) {
+            for (int j = 0; j <= i; ++j) {
+              int k = i - j;
+              hostDual(row + rowIndex * 2, col++) = factorial(j + qX) * factorial(k + qY) / factorial(j + qX + k + qY + 2);
+              hostDual(row + rowIndex * 2 + 1, col++) = factorial(j + qX) * factorial(k + qY) / factorial(j + qX + k + qY + 2);
+            }
+          }
+          for (int i = 0; i < order; ++i) {
+            int j = order - 1 - i;
+            hostDual(row + rowIndex * 2, col) = -factorial(i + qX) * factorial(j + qY + 2) / (factorial(i + qX + j + qY + 3) * (qY + j + 2));
+            hostDual(row + rowIndex * 2 + 1, col++) = factorial(i + qX + 1) * factorial(j + qY + 1) / (factorial(i + qX + j + qY + 3) * (qY + j + 1));
+          }
+          rowIndex++;
+        }
+      }
+    }
+    Kokkos::View<int *, Kokkos::HostSpace> piv("piv", numNodes);
+    auto w = create_mirror_view(coeffs);
+    KokkosBatched::SerialGetrf<KokkosBatched::Algo::Getrf::Unblocked>::invoke(hostDual, piv);
+    for (int i = 0; i < numNodes; ++i) {
+      auto B = Kokkos::subview(w, Kokkos::ALL(), i);
+      B(i) = 1;
+      KokkosBatched::SerialGetrs<KokkosBatched::Trans::NoTranspose,
+                                KokkosBatched::Algo::Getrs::Unblocked>::invoke(hostDual, piv, B);
+    }
+    Kokkos::deep_copy(coeffs, w);
+    }
+
+    KOKKOS_INLINE_FUNCTION
+    Kokkos::Array<Real, numNodes * meshEntDim> getValues(Vector2 const &xi) const {
+      Kokkos::Array<Real, numNodes * meshEntDim> basis;
+      Kokkos::Array<Real, numNodes * meshEntDim> res;
+      int col = 0;
+      for (int deg = 0; deg < order; ++deg) {
+        for (int i = 0; i <= deg; ++i) {
+          int j = deg - i;
+          Real xiyj = Kokkos::pow(xi[0], i) * Kokkos::pow(xi[1], j);
+          basis[col * meshEntDim] = xiyj;
+          basis[col * meshEntDim + 1] = 0;
+          col++;
+          basis[col * meshEntDim + 1] = xiyj;
+          basis[col * meshEntDim] = 0;
+          col++;
+        } 
+      }
+      for (int i = 0; i < order; ++i) {
+        int j = order - 1 - i;
+        Real xiyj = Kokkos::pow(xi[0], i) * Kokkos::pow(xi[1], j);
+        basis[col * meshEntDim] = -xiyj * xi[1];
+        basis[col * meshEntDim + 1] = xiyj * xi[0];
+        col++;
+      }
+      for (int i = 0; i < numNodes; ++i) {
+        for (int j = 0; j < meshEntDim; ++j) {
+          res[i * meshEntDim + j] = 0;
+          for (int k = 0; k < numNodes; ++k) {
+            res[i * meshEntDim + j] += basis[k * meshEntDim + j] * coeffs(k, i);
+          }
+        }
+      }
+      return res;
+    }
+    KOKKOS_INLINE_FUNCTION
+    Kokkos::Array<Real, numNodes> getCurl(Vector2 const &xi) const {
+      Kokkos::Array<Real, numNodes> basis;
+      Kokkos::Array<Real, numNodes> res;
+      int col = 0;
+      for (int deg = 0; deg < order; ++deg) {
+        for (int i = 0; i <= deg; ++i) {
+          int j = deg - i;
+          Real xiyj = Kokkos::pow(xi[0], i == 0 ? 0 : i - 1) * Kokkos::pow(xi[1], j == 0 ? 0 : j - 1);
+          basis[col] = j == 0 ? 0 : -xiyj * j * xi[0];
+          col++;
+          basis[col] = i == 0 ? 0 : xiyj * i * xi[1];
+          col++;
+        } 
+      }
+      for (int i = 0; i < order; ++i) {
+        int j = order - 1 - i;
+        Real xiyj = Kokkos::pow(xi[0], i) * Kokkos::pow(xi[1], j);
+        basis[col] = (i + j + 2) * xiyj;
+        col++;
+      }
+      for (int i = 0; i < numNodes; ++i) {
+        res[i] = 0;
+        for (int k = 0; k < numNodes; ++k) {
+          res[i] += basis[k] * coeffs(k, i);
+        }
+      }
+      return res; 
+    }
+};
 
 /**
  * @brief Linear triangle shape functions for coordinate fields
@@ -232,6 +397,7 @@ struct LinearTriangleCoordinateShape {
   static const size_t meshEntDim = 2;                       ///< Mesh entity dimension (2D)
   constexpr static Mesh_Topology DofHolders[1] = {Vertex};  ///< DOFs located at vertices
   constexpr static size_t Order = 1;                        ///< Polynomial order (linear)
+  constexpr static size_t numComponentsPerShape = 1;
 
   /**
    * @brief Get parametric coordinates of element nodes
@@ -289,6 +455,7 @@ struct QuadraticTriangleShape {
   constexpr static size_t NumDofHolders[2] = {3, 3};             ///< 3 vertices, 3 edges
   constexpr static size_t DofsPerHolder[2] = {1, 1};             ///< 1 DOF per vertex/edge
   constexpr static size_t Order = 2;                             ///< Polynomial order (quadratic)
+  constexpr static size_t numComponentsPerShape = 1;
 
   /**
    * @brief Get parametric coordinates of element nodes
@@ -390,6 +557,7 @@ struct LinearTetrahedronShape {
   static const size_t meshEntDim = 3;                       ///< Mesh entity dimension (3D)
   constexpr static Mesh_Topology DofHolders[1] = {Vertex};  ///< DOFs located at vertices
   constexpr static size_t Order = 1;                        ///< Polynomial order (linear)
+  constexpr static size_t numComponentsPerShape = 1;
 
   /**
    * @brief Get parametric coordinates of element nodes
@@ -465,6 +633,7 @@ struct QuadraticTetrahedronShape {
   constexpr static size_t NumDofHolders[2] = {4, 6};             ///< 4 vertices, 6 edges
   constexpr static size_t DofsPerHolder[2] = {1, 1};             ///< 1 DOF per vertex/edge
   constexpr static size_t Order = 2;                             ///< Polynomial order (quadratic)
+  constexpr static size_t numComponentsPerShape = 1;
 
   /**
    * @brief Get parametric coordinates of element nodes

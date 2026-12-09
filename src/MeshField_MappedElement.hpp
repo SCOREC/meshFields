@@ -36,7 +36,54 @@ struct IdentityDofTransformation {
   }
 };
 
+//ordering is (0, 0) -> (1, 0), (1, 0) -> (0, 1), (0, 0) -> (0, 1)
+//Edge orientation is lower global vertex index to higher global vertex index
+struct NedelecTriangleDofTransformation {
+  template <typename FieldElem, typename GeomElem>
+  KOKKOS_INLINE_FUNCTION auto coefficients(FieldElem const &field,
+                                           GeomElem const &geom, int ent) const {
+    auto coeffs = field.coefficients(ent);
+    const int edges[3][3] = {{0, 1}, {2, 1}, {0, 2}};
+    constexpr size_t order = decltype(field.shapeFn)::Order;
+    for (int i = 0; i < 3; ++i) {
+      int c1 = edges[i][0];
+      int c2 = edges[i][1];
+      auto v1 = geom.elm2dof(c1, 0, ent, MeshField::Triangle).entity;
+      auto v2 = geom.elm2dof(c2, 0, ent, MeshField::Triangle).entity;
+      if (v1 > v2) {
+        for (int dof = i * order; dof < (i + 1) * order; ++dof) {
+          coeffs[dof] = -coeffs[dof];
+        }
+      }
+    }
+    return coeffs;
+  }
+};
+
+struct CovariantPiolaMap {
+  static constexpr bool needsJacobian = true;
+  template <typename ValArray, typename JacobianArray>
+  KOKKOS_INLINE_FUNCTION ValArray value(ValArray const &ref, JacobianArray const &J) const {
+    constexpr size_t Dim = JacobianArray::size() == 1   ? 1
+                           : JacobianArray::size() == 4 ? 2
+                                                        : 3;
+    static_assert(Dim * Dim == JacobianArray::size());
+    auto Jinv = invert<Dim>(J);
+    ValArray physVal;
+
+    for (size_t i = 0; i < Dim; ++i) {
+      Real sum = 0;
+      for (size_t k = 0; k < Dim; ++k) {
+        sum += Jinv[i * Dim + k] * ref[k];
+      }
+      physVal[i] = sum;
+    }
+    return physVal;
+  }
+};
+
 struct IdentityMap {
+  static constexpr bool needsJacobian = false;
   template <typename ValArray>
   KOKKOS_INLINE_FUNCTION ValArray value(ValArray const &ref) const {
     return ref;
@@ -181,6 +228,12 @@ struct MappedElement {
       Coefficients const &c, Kokkos::Array<Real, MeshEntDim> localCoord) const {
     return mapType.value(field.valueFromCoefficients(c, localCoord));
   }
+  KOKKOS_INLINE_FUNCTION ValArray valueFromCoefficients(
+      Coefficients const &c, Geometry const &g,
+      Kokkos::Array<Real, MeshEntDim> localCoord) const {
+    const auto J = jacobianFromGeometry(g, localCoord);
+    return mapType.value(field.valueFromCoefficients(c, localCoord), J);
+  }
 
   /** @brief the Jacobian of the geometry at a parametric coordinate */
   KOKKOS_INLINE_FUNCTION JacobianArray jacobianFromGeometry(
@@ -216,7 +269,12 @@ struct MappedElement {
    */
   KOKKOS_INLINE_FUNCTION ValArray
   getValue(int ent, Kokkos::Array<Real, MeshEntDim> localCoord) const {
-    return valueFromCoefficients(coefficients(ent), localCoord);
+    if constexpr (MapType::needsJacobian) {
+      return valueFromCoefficients(coefficients(ent), geometry(ent), localCoord); 
+    }
+    else {
+      return valueFromCoefficients(coefficients(ent), localCoord);
+    }
   }
 
   /** @brief Jacobians, from the geometry element */

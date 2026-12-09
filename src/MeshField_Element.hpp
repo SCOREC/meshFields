@@ -177,7 +177,7 @@ struct FieldElement {
   };
   using ValArray =
       Kokkos::Array<typename baseType<typename FieldAccessor::BaseType>::type,
-                    FieldAccessor::numComp>;
+                    ShapeType::numComponentsPerShape == 1 ? FieldAccessor::numComp :ShapeType::numComponentsPerShape>;
   static const size_t NumComponents = FieldAccessor::numComp;
 
   /** @brief every dof of one element, indexed [node * NumComponents + comp] */
@@ -250,11 +250,20 @@ struct FieldElement {
       Coefficients const &c, Kokkos::Array<Real, MeshEntDim> localCoord) const {
     const auto shapeValues = shapeFn.getValues(localCoord);
     ValArray v;
-    for (size_t ci = 0; ci < NumComponents; ++ci)
-      v[ci] = 0;
-    for (size_t ni = 0; ni < ShapeType::numNodes; ++ni)
+    if constexpr (ShapeType::numComponentsPerShape == 1) {
       for (size_t ci = 0; ci < NumComponents; ++ci)
-        v[ci] += c[ni * NumComponents + ci] * shapeValues[ni];
+        v[ci] = 0;
+      for (size_t ni = 0; ni < ShapeType::numNodes; ++ni)
+        for (size_t ci = 0; ci < NumComponents; ++ci)
+          v[ci] += c[ni * NumComponents + ci] * shapeValues[ni];
+    }
+    else {
+      for (size_t ci = 0; ci < ShapeType::numComponentsPerShape; ++ci)
+        v[ci] = 0;
+      for (size_t ni = 0; ni < ShapeType::numNodes; ++ni)
+        for (size_t ci = 0; ci < ShapeType::numComponentsPerShape; ++ci)
+          v[ci] += c[ni] * shapeValues[ni * ShapeType::numComponentsPerShape + ci];
+    }
     return v;
   }
 

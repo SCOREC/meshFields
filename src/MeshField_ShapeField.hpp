@@ -111,6 +111,40 @@ struct ShapeField : public Mixins... {
 };
 //! [ShapeField]
 
+
+template <typename EdgeAccessor>
+struct NedelecFirstAccessor {
+  constexpr static const Mesh_Topology topo[1] = {Edge};
+  EdgeAccessor edgeField;
+  using BaseType = typename EdgeAccessor::BaseType;
+
+  KOKKOS_FUNCTION
+  auto &operator()(int entity, int node, int component, Mesh_Topology t) const {
+    if (t != Edge) {
+      Kokkos::printf("%d is not a support topology\n", t);
+      assert(false);
+    }
+    return edgeField(entity, node, component);
+  }
+};
+
+template <typename EdgeAccessor, typename TriAccessor>
+struct NedelecSecondAccessor {
+  constexpr static const Mesh_Topology topo[2] = {Edge, Triangle};
+  EdgeAccessor edgeField;
+  TriAccessor triField;
+  using BaseType = typename EdgeAccessor::BaseType;
+
+  KOKKOS_FUNCTION
+  auto &operator()(int entity, int node, int component, Mesh_Topology t) const {
+    if (t != Edge && t != Triangle) {
+      Kokkos::printf("%d is not a support topology\n", t);
+      assert(false);
+    }
+    return t == Edge ? edgeField(entity, node, component) : triField(entity, node, component);
+  }
+};
+
 /**
  * @brief
  * Defines a parenthesis operator to provide dof component read/write access
@@ -305,6 +339,87 @@ auto CreateLagrangeField(const MeshInfo &meshInfo) {
     fail("CreateLagrangeField does not support the specified "
          "combination of order %d and dimension %d.\n",
          order, dim);
+    return FieldWithController<int, std::nullptr_t>{}; // silence compiler warning
+  }
+};
+
+template <typename ExecutionSpace,
+          template <typename...>
+          typename Controller = MeshField::KokkosController,
+          typename DataType, size_t order, size_t dim>
+auto CreateNedelecField(const MeshInfo &meshInfo) {
+  using MemorySpace = typename ExecutionSpace::memory_space;
+  if constexpr (dim == 2) {
+    using NedShape = NedelecTriangle<order>;
+    if constexpr (order == 1) {
+#ifdef MESHFIELDS_ENABLE_CABANA
+      using Ctrlr = std::conditional_t<
+        std::is_same_v<
+        Controller<ExecutionSpace, MemorySpace, DataType>,
+      MeshField::CabanaController<ExecutionSpace, MemorySpace, DataType>>,
+      Controller<ExecutionSpace, MemorySpace, DataType[order][1]>,
+      Controller<MemorySpace, ExecutionSpace, DataType ***>>;
+      // 1 dof with 1 comp per vtx/edge
+      auto createController = [](auto numEdge, auto numTri) {
+        if constexpr (std::is_same_v<
+            Controller<ExecutionSpace, MemorySpace, DataType>,
+            MeshField::CabanaController<ExecutionSpace, MemorySpace,
+            DataType>>) {
+          return Ctrlr({numEdge, numTri});
+        } else {
+          return Ctrlr({/*field 0*/ numEdge, order, 1});
+        }
+      };
+      Ctrlr kk_ctrl = createController(meshInfo.numEdge, meshInfo.numTri);
+#else
+      using Ctrlr =
+        Controller<MemorySpace, ExecutionSpace, DataType ***>;
+      Ctrlr kk_ctrl({/*field 0*/ meshInfo.numEdge, order, 1});
+#endif
+      auto edgeField = MeshField::makeField<Ctrlr, 0>(kk_ctrl);
+      using NA = NedelecFirstAccessor<decltype(edgeField)>;
+      using NedelecShapeField = ShapeField<1, NedShape, Ctrlr, NA>;
+      NedelecShapeField nsf(meshInfo, {edgeField});
+      return FieldWithController<Ctrlr, NedelecShapeField>{kk_ctrl, nsf};
+    }
+    else {
+#ifdef MESHFIELDS_ENABLE_CABANA
+      using Ctrlr = std::conditional_t<
+        std::is_same_v<
+        Controller<ExecutionSpace, MemorySpace, DataType>,
+      MeshField::CabanaController<ExecutionSpace, MemorySpace, DataType>>,
+      Controller<ExecutionSpace, MemorySpace, DataType[order][1],
+      DataType[order * (order - 1)][1]>,
+      Controller<MemorySpace, ExecutionSpace, DataType ***, DataType ***>>;
+      // 1 dof with 1 comp per vtx/edge
+      auto createController = [](auto numEdge, auto numTri) {
+        if constexpr (std::is_same_v<
+            Controller<ExecutionSpace, MemorySpace, DataType>,
+            MeshField::CabanaController<ExecutionSpace, MemorySpace,
+            DataType>>) {
+          return Ctrlr({numEdge, numTri});
+        } else {
+          return Ctrlr({/*field 0*/ numEdge, order, 1,
+              /*field 1*/ numTri, order * (order - 1), 1});
+        }
+      };
+      Ctrlr kk_ctrl = createController(meshInfo.numEdge, meshInfo.numTri);
+#else
+      using Ctrlr =
+        Controller<MemorySpace, ExecutionSpace, DataType ***, DataType ***>;
+      Ctrlr kk_ctrl({/*field 0*/ meshInfo.numEdge, order, 1,
+          /*field 1*/ meshInfo.numTri, order * (order - 1), 1});
+#endif
+      auto edgeField = MeshField::makeField<Ctrlr, 0>(kk_ctrl);
+      auto triField = MeshField::makeField<Ctrlr, 1>(kk_ctrl);
+      using NA = NedelecSecondAccessor<decltype(edgeField), decltype(triField)>;
+      using NedelecShapeField = ShapeField<1, NedShape, Ctrlr, NA>;
+      NedelecShapeField nsf(meshInfo, {edgeField, triField});
+      return FieldWithController<Ctrlr, NedelecShapeField>{kk_ctrl, nsf};
+    }
+  }
+  else {
+    fail("CreateNedelecField does not support the specified dimension");
     return FieldWithController<int, std::nullptr_t>{}; // silence compiler warning
   }
 };
