@@ -107,22 +107,25 @@ int main(int argc, char **argv) {
         mappedElem(field, coordField,
             MeshField::NedelecTriangleDofTransformation{},
             MeshField::CovariantPiolaMap{});
-
+    Kokkos::View<MeshField::Real **> localCoords("localCoords", 4, 2);
+    Kokkos::parallel_for(1, KOKKOS_LAMBDA(int) {
+        localCoords(0, 0) = 0.5;
+        localCoords(0, 1) = 0.0;
+        localCoords(0, 0) = 0.5;
+        localCoords(0, 1) = 0.5;
+        localCoords(0, 0) = 0.0;
+        localCoords(0, 1) = 0.5;
+        localCoords(0, 0) = 1.0 / 3.0;
+        localCoords(0, 1) = 1.0 / 3.0;
+        });
+    auto res = evaluateStaticLength(mappedElem, localCoords);
     Kokkos::parallel_for(
         "test_const_vector_eval", 1, KOKKOS_LAMBDA(int) {
-        const MeshField::Vector2 testPts[4] = {
-        {0.5, 0.0},
-        {0.5, 0.5},
-        {0.0, 0.5},
-        {1.0 / 3.0, 1.0 / 3.0},
-        };
-
         for (int tri = 0; tri < numElems; ++tri) {
         for (int p = 0; p < 4; ++p) {
-        const auto val = mappedElem.getValue(tri, testPts[p]);
         Kokkos::printf(
             "tri %d pt %d (%.2f, %.2f) -> val=(% .6f, % .6f) target=(% .6f, % .6f)\n",
-            tri, p, testPts[p][0], testPts[p][1], val[0], val[1], ux, uy);
+            tri, p, localCoords(p, 0), localCoords(p, 1), res(tri * localCoords.extent(0) + p, 0), res(tri * localCoords.extent(0) + p, 1), ux, uy);
         }
         }
         });

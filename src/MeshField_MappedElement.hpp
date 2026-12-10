@@ -161,6 +161,7 @@ struct MappedElement {
   static constexpr size_t MeshEntDim = FieldElem::MeshEntDim;
   static constexpr size_t NumComponents = FieldElem::NumComponents;
   using ValArray = typename FieldElem::ValArray;
+  using Ctrlr = FieldElem::Ctrlr;
 
   /** @brief the topology of the reference element */
   static constexpr KOKKOS_FUNCTION auto getTopology() {

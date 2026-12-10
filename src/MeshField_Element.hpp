@@ -159,6 +159,8 @@ struct FieldElement {
       : numMeshEnts(numMeshEntsIn), field(fieldIn), shapeFn(shapeFnIn),
         elm2dof(elm2dofIn) {}
 
+  using Ctrlr = FieldAccessor::Ctrlr;
+
   /** @brief the topology of the element's reference element */
   static constexpr KOKKOS_FUNCTION auto getTopology() {
     return ElementDofHolderAccessor::getTopology();
@@ -676,7 +678,7 @@ struct FieldElement {
 };
 
 template <typename FieldElement>
-Kokkos::View<Real *[FieldElement::NumComponents]>
+Kokkos::View<Real *[FieldElement::ValArray::size()]>
 evaluateStaticLength(FieldElement &fes, Kokkos::View<Real **> localCoords) {
   if (Debug) {
     LO numErrors = 0;
@@ -712,7 +714,7 @@ evaluateStaticLength(FieldElement &fes, Kokkos::View<Real **> localCoords) {
       res(ent * numPts + pt, i) = val[i];
     }
   };
-    MeshField::parallel_for<typename decltype(fes.field)::Ctrlr, true>({0, 0}, {fes.numMeshEnts, numPts}, evaluateFunc,
+    MeshField::parallel_for<typename FieldElement::Ctrlr, true>({0, 0}, {fes.numMeshEnts, numPts}, evaluateFunc,
                             "evaluate");
   return res;
 }
@@ -736,7 +738,7 @@ evaluateStaticLength(FieldElement &fes, Kokkos::View<Real **> localCoords) {
  * @return Kokkos::View of evaluation results for all the mesh elements
  */
 template <typename FieldElement>
-Kokkos::View<Real *[FieldElement::NumComponents]> evaluate(
+Kokkos::View<Real *[FieldElement::ValArray::size()]> evaluate(
     FieldElement &fes, Kokkos::View<Real **> localCoords,
     Kokkos::View<LO *> offsets) {
   if (Debug) {
@@ -782,7 +784,7 @@ Kokkos::View<Real *[FieldElement::NumComponents]> evaluate(
   }
 
   const auto numPts = MeshFieldUtil::getLastValue(offsets);
-  Kokkos::View<Real *[FieldElement::NumComponents]> res("result", numPts);
+  Kokkos::View<Real *[FieldElement::ValArray::size()]> res("result", numPts);
   Kokkos::parallel_for(
       fes.numMeshEnts, KOKKOS_LAMBDA(const int ent) {
         Kokkos::Array<Real, FieldElement::MeshEntDim> lc;
@@ -792,7 +794,7 @@ Kokkos::View<Real *[FieldElement::NumComponents]> evaluate(
           for (size_t i = 0; i < localCoords.extent(1); i++) // better way?
             lc[i] = localCoords(pt, i);
           const auto val = fes.valueFromCoefficients(c, lc);
-          for (size_t i = 0; i < FieldElement::NumComponents; i++)
+          for (size_t i = 0; i < FieldElement::ValArray::size(); i++)
             res(pt, i) = val[i];
         }
       });
@@ -808,7 +810,7 @@ Kokkos::View<Real *[FieldElement::NumComponents]> evaluate(
  * see evaluate function accepting offsets
  */
 template <typename FieldElement>
-Kokkos::View<Real *[FieldElement::NumComponents]> evaluate(
+Kokkos::View<Real *[FieldElement::ValArray::size()]> evaluate(
     FieldElement &fes, Kokkos::View<Real **> localCoords) {
   const auto numPtsPerElement = 1;
   return evaluate(fes, localCoords, numPtsPerElement);
@@ -826,7 +828,7 @@ Kokkos::View<Real *[FieldElement::NumComponents]> evaluate(
  * see evaluate function accepting offsets
  */
 template <typename FieldElement>
-Kokkos::View<Real *[FieldElement::NumComponents]> evaluate(
+Kokkos::View<Real *[FieldElement::ValArray::size()]> evaluate(
     FieldElement &fes, Kokkos::View<Real **> localCoords,
     size_t numPtsPerElement) {
   const auto offsets = getOffsets(fes.numMeshEnts, numPtsPerElement);
