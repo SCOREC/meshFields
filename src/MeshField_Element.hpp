@@ -191,7 +191,12 @@ struct FieldElement {
    *  [direction * NumComponents + comp] */
   using LocalGradArray =
       Kokkos::Array<typename baseType<typename FieldAccessor::BaseType>::type,
-                    MeshEntDim * NumComponents>;
+                    ShapeType::numComponentsPerShape == 1 ? MeshEntDim * NumComponents : MeshEntDim * MeshEntDim>;
+  
+  /** @brief array of the curl of each shape function */
+  using LocalCurlArray = 
+      Kokkos::Array<typename baseType<typename FieldAccessor::BaseType>::type,
+                    (MeshEntDim == 3 ? 3 : 1)>;
 
   /**
    * @brief
@@ -303,14 +308,56 @@ struct FieldElement {
   KOKKOS_INLINE_FUNCTION LocalGradArray localGradientFromShapeGradients(
       Coefficients const &c, ShapeGradients const &shapeGrads) const {
     LocalGradArray g;
-    for (size_t i = 0; i < MeshEntDim * NumComponents; ++i)
+    for (size_t i = 0; i < LocalGradArray::size(); ++i)
       g[i] = 0;
     for (size_t ni = 0; ni < ShapeType::numNodes; ++ni)
       for (size_t d = 0; d < MeshEntDim; ++d)
-        for (size_t ci = 0; ci < NumComponents; ++ci)
-          g[d * NumComponents + ci] +=
-              c[ni * NumComponents + ci] * shapeGrads[ni * MeshEntDim + d];
+        for (size_t ci = 0; ci < (ShapeType::numComponentsPerShape == 1 ? NumComponents : MeshEntDim); ++ci)
+          g[ShapeType::numComponentsPerShape == 1 ? d * NumComponents + ci : d * MeshEntDim + ci] +=
+              c[ShapeType::numComponentsPerShape == 1 ? ni * NumComponents + ci : ni] * shapeGrads[ShapeType::numComponentsPerShape == 1 ? ni * MeshEntDim + d : ni * MeshEntDim * MeshEntDim + d * MeshEntDim + ci];
     return g;
+  }
+
+  /**
+   * @brief
+   * computes dot product between the basis function curls and the coefficents
+   * I.e., $$\sum_{A=1}^{N} c_A N_{A,x}$$
+   *
+   * @details
+   * the result is the curl with respect to the parametric coordinates,
+   * not the physical coordinates;  mapping it to the physical element requires
+   * the geometry's Jacobian determinant.
+   *
+   * @param c coefficients from coefficents(ent)
+   * @param localCoord the parametric coordinate
+   * @return parametric gradients, indexed [nodeIndex * curlDim + curlIndex]
+   */
+  template <typename Coefficients>
+  KOKKOS_INLINE_FUNCTION LocalCurlArray localCurlFromCoefficients(
+      Coefficients const &c, Kokkos::Array<Real, MeshEntDim> localCoord) const {
+    return localCurlFromShapeCurl(c, shapeFn.getLocalCurl(localCoord));
+  }
+
+  /**
+   * @brief
+   * localCurlFromCoefficients with the shape function curls already
+   * evaluated, so they can be shared with a geometry that uses the same shape
+   *
+   * @param c coefficients from coefficients(ent)
+   * @param shapeCurls shapeFn.getLocalCurl at the parametric coordinate
+   * @return parametric gradients, indexed [nodeIndex * curlDim + curlIndex]
+   */
+  template <typename Coefficients, typename ShapeCurl>
+  KOKKOS_INLINE_FUNCTION LocalCurlArray localCurlFromShapeCurl(
+    Coefficients const &c, ShapeCurl const &shapeCurls) const {
+    LocalCurlArray curl;
+    constexpr size_t CurlDim = MeshEntDim == 3 ? 3 : 1;
+    for (size_t i = 0; i < CurlDim; ++i)
+      curl[i] = 0;
+    for (size_t ni = 0; ni < ShapeType::numNodes; ++ni)
+      for (size_t d = 0; d < CurlDim; ++d)
+        curl[d] += c[ni] * shapeCurls[ni * CurlDim + d];
+    return curl;
   }
 
   /**
@@ -333,16 +380,16 @@ struct FieldElement {
 
   using NodeArray =
       Kokkos::Array<typename baseType<typename FieldAccessor::BaseType>::type,
-                    ShapeType::meshEntDim * ShapeType::numNodes>;
+                    NumComponents * ShapeType::numNodes>;
   KOKKOS_INLINE_FUNCTION NodeArray getNodeValues(int ent) const {
     NodeArray c;
     for (auto topo : elm2dof.getTopology()) { // element topology
       for (size_t ni = 0; ni < ShapeType::numNodes; ++ni) {
-        for (size_t d = 0; d < ShapeType::meshEntDim; ++d) {
+        for (size_t d = 0; d < NumComponents; ++d) {
           auto map = elm2dof(ni, d, ent, topo);
           const auto fval =
               field(map.entity, map.node, map.component, map.topo);
-          c[ni * ShapeType::meshEntDim + d] = fval;
+          c[ni * NumComponents + d] = fval;
         }
       }
     }
@@ -390,7 +437,7 @@ struct FieldElement {
       for (size_t i = 0; i < MeshEntDim; ++i)
         for (size_t j = 0; j < MeshEntDim; ++j)
           J[i * MeshEntDim + j] +=
-              grads[n * MeshEntDim + i] * x[n * MeshEntDim + j];
+              grads[ShapeType::numComponentsPerShape == 1 ? n * MeshEntDim + i : n * MeshEntDim * MeshEntDim + i * MeshEntDim + j] * x[ShapeType::numComponentsPerShape == 1 ? n * MeshEntDim + j : n];
     return J;
   }
 
@@ -543,21 +590,12 @@ struct FieldElement {
         Kokkos::Array<Real, MeshEntDim> xi;
               for (size_t d = 0; d < MeshEntDim; d++)
                 xi[d] = localCoords(pt, d);
-              const auto grad = shapeFn.getLocalGradients(xi);
 	auto A = Kokkos::subview(res, ent * numPts + pt, Kokkos::ALL(),
                                  Kokkos::ALL());
-        Real localA[MeshEntDim][MeshEntDim] = {};
-        for (size_t node = 0; node < ShapeType::numNodes; node++) {
-          for (size_t i = 0; i < MeshEntDim; ++i) {
-            for (size_t j = 0; j < MeshEntDim; ++j) {
-              localA[j][i] += vals[node * MeshEntDim + i] *
-                              grad[node * MeshEntDim + j];
-            }
-          }
-        }
+        auto localA = jacobianFromNodeValues(vals, xi); 
         for (size_t i = 0; i < MeshEntDim; ++i) {
           for (size_t j = 0; j < MeshEntDim; ++j) {
-            A(i, j) = localA[i][j];
+            A(i, j) = localA[i * MeshEntDim + j];
           }
         }
       };
@@ -651,22 +689,13 @@ struct FieldElement {
             assert(vals.size() == MeshEntDim * ShapeType::numNodes);
             for (auto pt = offsets(ent); pt < offsets(ent + 1); pt++) {
               auto A = Kokkos::subview(res, pt, Kokkos::ALL(), Kokkos::ALL());
-              Real localA[MeshEntDim][MeshEntDim] = {};
               Kokkos::Array<Real, MeshEntDim> xi;
               for (size_t d = 0; d < MeshEntDim; d++)
                 xi[d] = localCoords(pt, d);
-              const auto grad = shapeFn.getLocalGradients(xi);
-              for (size_t node = 0; node < ShapeType::numNodes; node++) {
-                for (size_t i = 0; i < MeshEntDim; ++i) {
-                  for (size_t j = 0; j < MeshEntDim; ++j) {
-                    localA[j][i] += vals[node * MeshEntDim + i] *
-                                    grad[node * MeshEntDim + j];
-                  }
-                }
-              }
+              auto localA = jacobianFromNodeValues(vals, xi);
               for (size_t i = 0; i < MeshEntDim; ++i) {
                 for (size_t j = 0; j < MeshEntDim; ++j) {
-                  A(i, j) = localA[i][j];
+                  A(i, j) = localA[i * MeshEntDim + j];
                 }
               }
             }

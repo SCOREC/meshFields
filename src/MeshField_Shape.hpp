@@ -216,23 +216,21 @@ struct LinearTriangleShape {
     // clang-format on
   }
 };
-/*
-template <size_t k, size_t kn> struct CalcDimNum {
-  static constexpr size_t value = kn * CalcDimNum<k, kn - 1>::value;
+//calculate binomial coefficients for (s - 1/2)^k
+template<size_t k>
+constexpr auto createBinom() {
+  Kokkos::Array<Kokkos::Array<Real, k>, k> coefficients{};
+  for (int curOrder = 0; curOrder < k; ++curOrder) {
+    Real binom = 1.0;
+    Real value = 1.0;
+    for (int i = 0; i <= curOrder; ++i) {
+      coefficients[curOrder][curOrder - i] = binom * value;
+      value = value * -1. / 2.;
+      binom = binom * (Real)(curOrder - i) / (Real)(i + 1);
+    }
+  }
+  return coefficients;
 };
-template <size_t k> struct CalcDimNum<k, k> {
-  static constexpr size_t value = k * (k + 2);
-};
-template <size_t n> struct CalcDimDen {
-  static constexpr size_t value = n * CalcDimDen<n - 1>::value;
-};
-template<> struct CalcDimDen<1> {
-  static constexpr size_t value = 1;
-};
-template <size_t n, size_t k> struct CalcDim {
-  static constexpr size_t value = CalcDimNum<k + 2, k + n>::value / CalcDimDen<n - 1>::value;
-};
-*/
 
 
 template <size_t order>
@@ -241,17 +239,17 @@ struct NedelecTriangle {
   static const size_t meshEntDim = 2;
   constexpr static Mesh_Topology DofHolders[] = []() {
     if constexpr (order > 1) {
-        return std::array<Mesh_Topology, 2>{Edge, Triangle};
+      return std::array<Mesh_Topology, 2>{Edge, Triangle};
     } else {
-        return std::array<Mesh_Topology, 1>{Edge};
+      return std::array<Mesh_Topology, 1>{Edge};
     }
-}();
+  }();
   constexpr static size_t Order = order;
   constexpr static size_t numComponentsPerShape = 2;
   Kokkos::View<Real **> coeffs;
   KOKKOS_INLINE_FUNCTION
   Real factorial(int n) const {
-    unsigned long long result = 1;
+    Real result = 1;
     for (int i = 2; i <= n; ++i) {
       result *= i;
     }
@@ -260,25 +258,41 @@ struct NedelecTriangle {
   
 NedelecTriangle() : coeffs("coeffs", numNodes, numNodes) {
     auto hostDual = Kokkos::create_mirror_view(coeffs);
+    auto w = Kokkos::create_mirror_view(coeffs);
     for (int row = 0; row < order; ++row) {
       int col = 0;
       for (int deg = 0; deg < order; ++deg) {
         for (int i = 0; i <= deg; ++i) {
           int j = deg - i;
           if (j == 0)
-            hostDual(row, col) = 1.0 / (row + i + 1);
-          hostDual(order + row, col) = factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
+            w(row, col) = 1.0 / (row + i + 1);
+          w(order + row, col) = factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
 	        col++;
 	        if (i == 0)
-            hostDual(row + 2 * order, col) = 1.0 / (row + j + 1);
-          hostDual(row + order, col) = -factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
+            w(row + 2 * order, col) = 1.0 / (row + j + 1);
+          w(row + order, col) = -factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
           col++;
         }
       }
       for (int i = 0; i < order; ++i) {
         int j = order - 1 - i;
-        hostDual(row + order, col) = -factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
+        w(row + order, col) = -factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
 	col++;
+      }
+    }
+    constexpr auto binomCoeffs = createBinom<order>();
+    for (int row = 0; row < order; ++row) {
+      for (int i = 0; i <= row; ++i) {
+        for (int j = 0; j < numNodes; ++j) {
+          hostDual(row, j) += binomCoeffs[row][i] * w(i, j);
+          hostDual(row + order, j) += binomCoeffs[row][i] * w(i + order, j);
+          hostDual(row + 2 * order, j) += binomCoeffs[row][i] * w(i + 2 * order, j);
+        }
+      }
+    }
+    for (int i = 0; i < numNodes; ++i) {
+      for (int j = 0; j < numNodes; ++j) {
+        w(i, j) = 0;
       }
     }
     if (order > 1) {
@@ -305,7 +319,6 @@ NedelecTriangle() : coeffs("coeffs", numNodes, numNodes) {
       }
     }
     Kokkos::View<int *, Kokkos::HostSpace> piv("piv", numNodes);
-    auto w = create_mirror_view(coeffs);
     KokkosBatched::SerialGetrf<KokkosBatched::Algo::Getrf::Unblocked>::invoke(hostDual, piv);
     for (int i = 0; i < numNodes; ++i) {
       auto B = Kokkos::subview(w, Kokkos::ALL(), i);
@@ -320,11 +333,20 @@ NedelecTriangle() : coeffs("coeffs", numNodes, numNodes) {
     Kokkos::Array<Real, numNodes * meshEntDim> getValues(Vector2 const &xi) const {
       Kokkos::Array<Real, numNodes * meshEntDim> basis;
       Kokkos::Array<Real, numNodes * meshEntDim> res;
+      Kokkos::Array<Real, order * 2> powers;
+      Real x = 1;
+      Real y = 1;
+      for (int i = 0; i < order; ++i) {
+        powers[2 * i] = x;
+        powers [2 * i + 1] = y;
+        x *= xi[0];
+        y *= xi[1];
+      }
       int col = 0;
       for (int deg = 0; deg < order; ++deg) {
         for (int i = 0; i <= deg; ++i) {
           int j = deg - i;
-          Real xiyj = Kokkos::pow(xi[0], i) * Kokkos::pow(xi[1], j);
+          Real xiyj = powers[2 * i] * powers[2 * j + 1];
           basis[col * meshEntDim] = xiyj;
           basis[col * meshEntDim + 1] = 0;
           col++;
@@ -335,7 +357,7 @@ NedelecTriangle() : coeffs("coeffs", numNodes, numNodes) {
       }
       for (int i = 0; i < order; ++i) {
         int j = order - 1 - i;
-        Real xiyj = Kokkos::pow(xi[0], i) * Kokkos::pow(xi[1], j);
+        Real xiyj = powers[2 * i] * powers[2 * j + 1];
         basis[col * meshEntDim] = -xiyj * xi[1];
         basis[col * meshEntDim + 1] = xiyj * xi[0];
         col++;
@@ -351,23 +373,86 @@ NedelecTriangle() : coeffs("coeffs", numNodes, numNodes) {
       return res;
     }
     KOKKOS_INLINE_FUNCTION
-    Kokkos::Array<Real, numNodes> getCurl(Vector2 const &xi) const {
-      Kokkos::Array<Real, numNodes> basis;
-      Kokkos::Array<Real, numNodes> res;
+    Kokkos::Array<Real, numNodes * 4> getLocalGradients(Vector2 const &xi) const {
+      //indexed [nodeIndex * 4 + compIndex * 2 + direction]
+      Kokkos::Array<Real, numNodes * 4> basis;
+      Kokkos::Array<Real, numNodes * 4> res;
+      Kokkos::Array<Real, (order + 1) * 2> powers;
+      Real x = 1;
+      Real y = 1;
+      for (int i = 0; i <= order; ++i) {
+        powers[2 * i] = x;
+        powers [2 * i + 1] = y;
+        x *= xi[0];
+        y *= xi[1];
+      }
       int col = 0;
       for (int deg = 0; deg < order; ++deg) {
         for (int i = 0; i <= deg; ++i) {
           int j = deg - i;
-          Real xiyj = Kokkos::pow(xi[0], i == 0 ? 0 : i - 1) * Kokkos::pow(xi[1], j == 0 ? 0 : j - 1);
-          basis[col] = j == 0 ? 0 : -xiyj * j * xi[0];
+          Real dx = (i == 0) ? 0 : i * powers[2 * (i - 1)] * powers[2 * j + 1];
+          Real dy = (j == 0) ? 0 : j * powers[2 * i] * powers[2 * j - 1];
+          basis[4 * col] = dx;
+          basis[4 * col + 1] = 0;
+          basis[4 * col + 2] = dy;
+          basis[4 * col + 3] = 0;
           col++;
-          basis[col] = i == 0 ? 0 : xiyj * i * xi[1];
+          basis[4 * col] = 0;
+          basis[4 * col + 1] = dx;
+          basis[4 * col + 2] = 0;
+          basis[4 * col + 3] = dy;
           col++;
+        }
+      }
+      for (int i = 0; i < order; ++i) {
+        int j = order - 1 - i;
+        basis[4 * col] = i == 0 ? 0 : -i * powers[2 * (i - 1)] * powers[2 * j + 3];
+        basis[4 * col + 1] = (i + 1) * powers[2 * i] * powers[2 * j + 1];
+        basis[4 * col + 2] = -(j + 1) * powers[2 * i] * powers[2 * j + 1];
+        basis[4 * col + 3] = j == 0 ? 0 : j * powers[2 * (i + 1)] * powers[2 * j - 1];
+        col++;
+      }
+      for (int i = 0; i < numNodes; ++i) {
+        res[4 * i] = 0;
+        res[4 * i + 1] = 0;
+        res[4 * i + 2] = 0;
+        res[4 * i + 3] = 0;
+        for (int k = 0; k < numNodes; ++k) {
+          res[4 * i] += basis[4 * k] * coeffs(k, i);
+          res[4 * i + 1] += basis[4 * k + 1] * coeffs(k, i);
+          res[4 * i + 2] += basis[4 * k + 2] * coeffs(k, i);
+          res[4 * i + 3] += basis[4 * k + 3] * coeffs(k, i);
+        }
+      }
+      return res;
+    }
+
+    KOKKOS_INLINE_FUNCTION
+    Kokkos::Array<Real, numNodes> getLocalCurl(Vector2 const &xi) const {
+      Kokkos::Array<Real, numNodes> basis;
+      Kokkos::Array<Real, numNodes> res;
+      Kokkos::Array<Real, order * 2> powers;
+      Real x = 1;
+      Real y = 1;
+      for (int i = 0; i < order; ++i) {
+        powers[2 * i] = x;
+        powers [2 * i + 1] = y;
+        x *= xi[0];
+        y *= xi[1];
+      }
+      int col = 0;
+      for (int deg = 0; deg < order; ++deg) {
+        for (int i = 0; i <= deg; ++i) {
+          int j = deg - i;
+          basis[col] = j == 0 ? 0 : -j * powers[2 * i] * powers[2 * j - 1];
+          col++;
+          basis[col] = i == 0 ? 0 : i * powers[2 * (i - 1)] * powers[2 * j + 1];
+          col++; 
         } 
       }
       for (int i = 0; i < order; ++i) {
         int j = order - 1 - i;
-        Real xiyj = Kokkos::pow(xi[0], i) * Kokkos::pow(xi[1], j);
+        Real xiyj = powers[2 * i] * powers[2 * j + 1];
         basis[col] = (i + j + 2) * xiyj;
         col++;
       }

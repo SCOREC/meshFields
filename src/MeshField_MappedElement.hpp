@@ -51,8 +51,10 @@ struct NedelecTriangleDofTransformation {
       auto v1 = geom.elm2dof(c1, 0, ent, MeshField::Triangle).entity;
       auto v2 = geom.elm2dof(c2, 0, ent, MeshField::Triangle).entity;
       if (v1 > v2) {
+        int sign = -1;
         for (int dof = i * order; dof < (i + 1) * order; ++dof) {
-          coeffs[dof] = -coeffs[dof];
+          coeffs[dof] = sign * coeffs[dof];
+          sign *= -1;
         }
       }
     }
@@ -80,6 +82,41 @@ struct CovariantPiolaMap {
     }
     return physVal;
   }
+  template <typename CurlArray, typename JacobianArray>
+  KOKKOS_INLINE_FUNCTION CurlArray curl(CurlArray const &refCurl, JacobianArray const &J) const {
+    constexpr size_t Dim = JacobianArray::size() == 1   ? 1
+                           : JacobianArray::size() == 4 ? 2
+                                                        : 3;
+    static_assert(Dim * Dim == JacobianArray::size());
+    auto JDet = 1.0 / determinant<Dim>(J);
+    CurlArray c;
+    for (size_t i = 0; i < CurlArray::size(); ++i) {
+     c[i] = refCurl[i] * JDet;
+    }
+    return c;
+  }
+ template <typename GradArray, typename JacobianArray>
+KOKKOS_INLINE_FUNCTION GradArray gradient(GradArray const &refGrad,
+                                          JacobianArray const &J) const {
+  constexpr size_t Dim = JacobianArray::size() == 1   ? 1
+                         : JacobianArray::size() == 4 ? 2
+                                                      : 3;
+  static_assert(Dim * Dim == JacobianArray::size());
+  const auto Jinv = invert<Dim>(J);
+  GradArray g;
+  for (size_t i = 0; i < Dim; ++i) {
+    for (size_t j = 0; j < Dim; ++j) {
+      Real sum = 0;
+      for (size_t k = 0; k < Dim; ++k) {
+        for (size_t l = 0; l < Dim; ++l) {
+          sum += Jinv[i * Dim + k] * refGrad[k * Dim + l] * Jinv[j * Dim + l];
+        }
+      }
+      g[i * Dim + j] = sum;
+    }
+  }
+  return g;
+} 
 };
 
 struct IdentityMap {
@@ -168,6 +205,9 @@ struct MappedElement {
     return GeomElem::getTopology();
   }
 
+  /** @brief physical curls
+   * [nodeIndex * curlDim + curlIndex] */
+  using CurlArray = typename FieldElem::LocalCurlArray;
   /** @brief physical gradients 
    *  [direction * NumComponents + component] */
   using GradArray = typename FieldElem::LocalGradArray;
@@ -260,6 +300,20 @@ struct MappedElement {
           field.localGradientFromCoefficients(c, localCoord),
           jacobianFromGeometry(g, localCoord));
     }
+  }
+
+  /** @brief the physical curl of the field at the parametric coordinate */
+  KOKKOS_INLINE_FUNCTION CurlArray
+  curlFromCoefficients(Coefficients const &c, Geometry const &g,
+                       Kokkos::Array<Real, MeshEntDim> localCoord) const {
+    return mapType.curl(
+        field.localCurlFromCoefficients(c, localCoord),
+        jacobianFromGeometry(g, localCoord));                 
+  }
+  /** @beirf the physical curl of the field at the parametric coordinate */
+  KOKKOS_INLINE_FUNCTION CurlArray
+  getCurl(int ent, Kokkos::Array<Real, MeshEntDim> localCoord) const {
+    return curlFromCoefficients(coefficients(ent), geometry(ent), localCoord);
   }
 
   /**
