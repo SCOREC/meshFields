@@ -179,6 +179,39 @@ struct QuadraticTriangleToField {
 };
 //! [QuadraticTriangleToField]
 
+template<size_t order>
+struct NedelecTriangleToField {
+  Omega_h::LOs triEdges;
+  NedelecTriangleToField(Omega_h::Mesh &mesh)
+      : triEdges(mesh.ask_down(mesh.dim(), 1).ab2b) {
+    if (mesh.dim() != 2 || mesh.family() != OMEGA_H_SIMPLEX) {
+      MeshField::fail(
+          "The mesh passed to %s must be 2D and simplex (triangles)\n",
+          __func__);
+    }
+  }
+
+  static constexpr KOKKOS_FUNCTION Kokkos::Array<MeshField::Mesh_Topology, 1>
+  getTopology() {
+    return {MeshField::Triangle};
+  }
+
+  KOKKOS_FUNCTION MeshField::ElementToDofHolderMap
+  operator()(MeshField::LO triNodeIdx, MeshField::LO triCompIdx,
+             MeshField::LO tri, MeshField::Mesh_Topology topo) const {
+    assert(topo == MeshField::Triangle);
+    if (triNodeIdx < order * 3) {
+      const auto triDim = 2;
+      const auto edgeDim = 1;
+      const auto triToEdgeDegree = Omega_h::simplex_degree(triDim, edgeDim);
+      Omega_h::LO osh_ent = triEdges[(tri * triToEdgeDegree) + triNodeIdx / order];
+      return {static_cast<LO>(triNodeIdx % order), 0, osh_ent, MeshField::Edge};
+    }
+    else {
+      return {static_cast<LO>(triNodeIdx - order * 3), 0, tri, MeshField::Triangle};
+    }
+  }
+};
 struct QuadraticTetrahedronToField {
   Omega_h::LOs tetVerts;
   Omega_h::LOs tetEdges;
@@ -305,6 +338,10 @@ public:
   auto CreateLagrangeField() const {
     return MeshField::CreateLagrangeField<ExecutionSpace, Controller, DataType,
                                           order, dim, numComp>(meshInfo);
+  }
+  template <typename DataType, size_t order>
+  auto CreateNedelecField() const {
+    return MeshField::CreateNedelecField<ExecutionSpace, Controller, DataType, order, dim>(meshInfo);
   }
 
   /**

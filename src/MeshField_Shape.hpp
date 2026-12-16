@@ -1,7 +1,8 @@
 #ifndef MESHFIELD_SHAPE_H
 #define MESHFIELD_SHAPE_H
 #include <MeshField_Defines.hpp>
-
+#include <KokkosBatched_Getrf.hpp>
+#include <KokkosBatched_Getrs.hpp>
 /**
  * @file MeshField_Shape.hpp
  * @brief Shape function definitions for finite element analysis
@@ -101,7 +102,7 @@ struct LinearEdgeShape {
   static const size_t meshEntDim = 1;       ///< Mesh entity dimension (1D)
   constexpr static Mesh_Topology DofHolders[1] = {Vertex}; ///< DOFs located at vertices
   constexpr static size_t Order = 1;        ///< Polynomial order (linear)
-
+  constexpr static size_t numComponentsPerShape = 1;
   /**
    * @brief Get parametric coordinates of element nodes
    * @return Array of node coordinates: [node0_xi, node1_xi]
@@ -166,7 +167,7 @@ struct LinearTriangleShape {
   static const size_t meshEntDim = 2;                       ///< Mesh entity dimension (2D)
   constexpr static Mesh_Topology DofHolders[1] = {Vertex};  ///< DOFs located at vertices
   constexpr static size_t Order = 1;                        ///< Polynomial order (linear)
-
+  constexpr static size_t numComponentsPerShape = 1;
   /**
    * @brief Get parametric coordinates of element nodes
    * @return Array of node coordinates: [node0_xi0, node0_xi1, node1_xi0, node1_xi1, ...]
@@ -215,6 +216,255 @@ struct LinearTriangleShape {
     // clang-format on
   }
 };
+//calculate binomial coefficients for (s - 1/2)^k
+template<size_t k>
+constexpr auto createBinom() {
+  Kokkos::Array<Kokkos::Array<Real, k>, k> coefficients{};
+  for (int curOrder = 0; curOrder < k; ++curOrder) {
+    Real binom = 1.0;
+    Real value = 1.0;
+    for (int i = 0; i <= curOrder; ++i) {
+      coefficients[curOrder][curOrder - i] = binom * value;
+      value = value * -1. / 2.;
+      binom = binom * (Real)(curOrder - i) / (Real)(i + 1);
+    }
+  }
+  return coefficients;
+};
+
+
+template <size_t order>
+struct NedelecTriangle {
+  static const size_t numNodes = order * (order + 2);
+  static const size_t meshEntDim = 2;
+  constexpr static Mesh_Topology DofHolders[] = []() {
+    if constexpr (order > 1) {
+      return std::array<Mesh_Topology, 2>{Edge, Triangle};
+    } else {
+      return std::array<Mesh_Topology, 1>{Edge};
+    }
+  }();
+  constexpr static size_t Order = order;
+  constexpr static size_t numComponentsPerShape = 2;
+  Kokkos::View<Real **> coeffs;
+  KOKKOS_INLINE_FUNCTION
+  Real factorial(int n) const {
+    Real result = 1;
+    for (int i = 2; i <= n; ++i) {
+      result *= i;
+    }
+    return result;
+  }
+  
+NedelecTriangle() : coeffs("coeffs", numNodes, numNodes) {
+    auto hostDual = Kokkos::create_mirror_view(coeffs);
+    auto w = Kokkos::create_mirror_view(coeffs);
+    for (int row = 0; row < order; ++row) {
+      int col = 0;
+      for (int deg = 0; deg < order; ++deg) {
+        for (int i = 0; i <= deg; ++i) {
+          int j = deg - i;
+          if (j == 0)
+            w(row, col) = 1.0 / (row + i + 1);
+          w(order + row, col) = factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
+	        col++;
+	        if (i == 0)
+            w(row + 2 * order, col) = 1.0 / (row + j + 1);
+          w(row + order, col) = -factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
+          col++;
+        }
+      }
+      for (int i = 0; i < order; ++i) {
+        int j = order - 1 - i;
+        w(row + order, col) = -factorial(i + row) * factorial(j) / factorial(i + row + j + 1);
+	col++;
+      }
+    }
+    constexpr auto binomCoeffs = createBinom<order>();
+    for (int row = 0; row < order; ++row) {
+      for (int i = 0; i <= row; ++i) {
+        for (int j = 0; j < numNodes; ++j) {
+          hostDual(row, j) += binomCoeffs[row][i] * w(i, j);
+          hostDual(row + order, j) += binomCoeffs[row][i] * w(i + order, j);
+          hostDual(row + 2 * order, j) += binomCoeffs[row][i] * w(i + 2 * order, j);
+        }
+      }
+    }
+    for (int i = 0; i < numNodes; ++i) {
+      for (int j = 0; j < numNodes; ++j) {
+        w(i, j) = 0;
+      }
+    }
+    if (order > 1) {
+      int row = 3 * order;
+      int rowIndex = 0;
+      for (int deg = 0; deg < order - 1; ++deg) {
+        for (int qX = 0; qX <= deg; ++qX) {
+          int qY = deg - qX;
+          int col = 0;
+          for (int i = 0; i < order; ++i) {
+            for (int j = 0; j <= i; ++j) {
+              int k = i - j;
+              hostDual(row + rowIndex * 2, col++) = factorial(j + qX) * factorial(k + qY) / factorial(j + qX + k + qY + 2);
+              hostDual(row + rowIndex * 2 + 1, col++) = factorial(j + qX) * factorial(k + qY) / factorial(j + qX + k + qY + 2);
+            }
+          }
+          for (int i = 0; i < order; ++i) {
+            int j = order - 1 - i;
+            hostDual(row + rowIndex * 2, col) = -factorial(i + qX) * factorial(j + qY + 2) / (factorial(i + qX + j + qY + 3) * (qY + j + 2));
+            hostDual(row + rowIndex * 2 + 1, col++) = factorial(i + qX + 1) * factorial(j + qY + 1) / (factorial(i + qX + j + qY + 3) * (qY + j + 1));
+          }
+          rowIndex++;
+        }
+      }
+    }
+    Kokkos::View<int *, Kokkos::HostSpace> piv("piv", numNodes);
+    KokkosBatched::SerialGetrf<KokkosBatched::Algo::Getrf::Unblocked>::invoke(hostDual, piv);
+    for (int i = 0; i < numNodes; ++i) {
+      auto B = Kokkos::subview(w, Kokkos::ALL(), i);
+      B(i) = 1;
+      KokkosBatched::SerialGetrs<KokkosBatched::Trans::NoTranspose,
+                                KokkosBatched::Algo::Getrs::Unblocked>::invoke(hostDual, piv, B);
+    }
+    Kokkos::deep_copy(coeffs, w);
+    }
+
+    KOKKOS_INLINE_FUNCTION
+    Kokkos::Array<Real, numNodes * meshEntDim> getValues(Vector2 const &xi) const {
+      Kokkos::Array<Real, numNodes * meshEntDim> basis;
+      Kokkos::Array<Real, numNodes * meshEntDim> res;
+      Kokkos::Array<Real, order * 2> powers;
+      Real x = 1;
+      Real y = 1;
+      for (int i = 0; i < order; ++i) {
+        powers[2 * i] = x;
+        powers [2 * i + 1] = y;
+        x *= xi[0];
+        y *= xi[1];
+      }
+      int col = 0;
+      for (int deg = 0; deg < order; ++deg) {
+        for (int i = 0; i <= deg; ++i) {
+          int j = deg - i;
+          Real xiyj = powers[2 * i] * powers[2 * j + 1];
+          basis[col * meshEntDim] = xiyj;
+          basis[col * meshEntDim + 1] = 0;
+          col++;
+          basis[col * meshEntDim + 1] = xiyj;
+          basis[col * meshEntDim] = 0;
+          col++;
+        } 
+      }
+      for (int i = 0; i < order; ++i) {
+        int j = order - 1 - i;
+        Real xiyj = powers[2 * i] * powers[2 * j + 1];
+        basis[col * meshEntDim] = -xiyj * xi[1];
+        basis[col * meshEntDim + 1] = xiyj * xi[0];
+        col++;
+      }
+      for (int i = 0; i < numNodes; ++i) {
+        for (int j = 0; j < meshEntDim; ++j) {
+          res[i * meshEntDim + j] = 0;
+          for (int k = 0; k < numNodes; ++k) {
+            res[i * meshEntDim + j] += basis[k * meshEntDim + j] * coeffs(k, i);
+          }
+        }
+      }
+      return res;
+    }
+    KOKKOS_INLINE_FUNCTION
+    Kokkos::Array<Real, numNodes * 4> getLocalGradients(Vector2 const &xi) const {
+      //indexed [nodeIndex * 4 + compIndex * 2 + direction]
+      Kokkos::Array<Real, numNodes * 4> basis;
+      Kokkos::Array<Real, numNodes * 4> res;
+      Kokkos::Array<Real, (order + 1) * 2> powers;
+      Real x = 1;
+      Real y = 1;
+      for (int i = 0; i <= order; ++i) {
+        powers[2 * i] = x;
+        powers [2 * i + 1] = y;
+        x *= xi[0];
+        y *= xi[1];
+      }
+      int col = 0;
+      for (int deg = 0; deg < order; ++deg) {
+        for (int i = 0; i <= deg; ++i) {
+          int j = deg - i;
+          Real dx = (i == 0) ? 0 : i * powers[2 * (i - 1)] * powers[2 * j + 1];
+          Real dy = (j == 0) ? 0 : j * powers[2 * i] * powers[2 * j - 1];
+          basis[4 * col] = dx;
+          basis[4 * col + 1] = 0;
+          basis[4 * col + 2] = dy;
+          basis[4 * col + 3] = 0;
+          col++;
+          basis[4 * col] = 0;
+          basis[4 * col + 1] = dx;
+          basis[4 * col + 2] = 0;
+          basis[4 * col + 3] = dy;
+          col++;
+        }
+      }
+      for (int i = 0; i < order; ++i) {
+        int j = order - 1 - i;
+        basis[4 * col] = i == 0 ? 0 : -i * powers[2 * (i - 1)] * powers[2 * j + 3];
+        basis[4 * col + 1] = (i + 1) * powers[2 * i] * powers[2 * j + 1];
+        basis[4 * col + 2] = -(j + 1) * powers[2 * i] * powers[2 * j + 1];
+        basis[4 * col + 3] = j == 0 ? 0 : j * powers[2 * (i + 1)] * powers[2 * j - 1];
+        col++;
+      }
+      for (int i = 0; i < numNodes; ++i) {
+        res[4 * i] = 0;
+        res[4 * i + 1] = 0;
+        res[4 * i + 2] = 0;
+        res[4 * i + 3] = 0;
+        for (int k = 0; k < numNodes; ++k) {
+          res[4 * i] += basis[4 * k] * coeffs(k, i);
+          res[4 * i + 1] += basis[4 * k + 1] * coeffs(k, i);
+          res[4 * i + 2] += basis[4 * k + 2] * coeffs(k, i);
+          res[4 * i + 3] += basis[4 * k + 3] * coeffs(k, i);
+        }
+      }
+      return res;
+    }
+
+    KOKKOS_INLINE_FUNCTION
+    Kokkos::Array<Real, numNodes> getLocalCurl(Vector2 const &xi) const {
+      Kokkos::Array<Real, numNodes> basis;
+      Kokkos::Array<Real, numNodes> res;
+      Kokkos::Array<Real, order * 2> powers;
+      Real x = 1;
+      Real y = 1;
+      for (int i = 0; i < order; ++i) {
+        powers[2 * i] = x;
+        powers [2 * i + 1] = y;
+        x *= xi[0];
+        y *= xi[1];
+      }
+      int col = 0;
+      for (int deg = 0; deg < order; ++deg) {
+        for (int i = 0; i <= deg; ++i) {
+          int j = deg - i;
+          basis[col] = j == 0 ? 0 : -j * powers[2 * i] * powers[2 * j - 1];
+          col++;
+          basis[col] = i == 0 ? 0 : i * powers[2 * (i - 1)] * powers[2 * j + 1];
+          col++; 
+        } 
+      }
+      for (int i = 0; i < order; ++i) {
+        int j = order - 1 - i;
+        Real xiyj = powers[2 * i] * powers[2 * j + 1];
+        basis[col] = (i + j + 2) * xiyj;
+        col++;
+      }
+      for (int i = 0; i < numNodes; ++i) {
+        res[i] = 0;
+        for (int k = 0; k < numNodes; ++k) {
+          res[i] += basis[k] * coeffs(k, i);
+        }
+      }
+      return res; 
+    }
+};
 
 /**
  * @brief Linear triangle shape functions for coordinate fields
@@ -232,6 +482,7 @@ struct LinearTriangleCoordinateShape {
   static const size_t meshEntDim = 2;                       ///< Mesh entity dimension (2D)
   constexpr static Mesh_Topology DofHolders[1] = {Vertex};  ///< DOFs located at vertices
   constexpr static size_t Order = 1;                        ///< Polynomial order (linear)
+  constexpr static size_t numComponentsPerShape = 1;
 
   /**
    * @brief Get parametric coordinates of element nodes
@@ -289,6 +540,7 @@ struct QuadraticTriangleShape {
   constexpr static size_t NumDofHolders[2] = {3, 3};             ///< 3 vertices, 3 edges
   constexpr static size_t DofsPerHolder[2] = {1, 1};             ///< 1 DOF per vertex/edge
   constexpr static size_t Order = 2;                             ///< Polynomial order (quadratic)
+  constexpr static size_t numComponentsPerShape = 1;
 
   /**
    * @brief Get parametric coordinates of element nodes
@@ -390,6 +642,7 @@ struct LinearTetrahedronShape {
   static const size_t meshEntDim = 3;                       ///< Mesh entity dimension (3D)
   constexpr static Mesh_Topology DofHolders[1] = {Vertex};  ///< DOFs located at vertices
   constexpr static size_t Order = 1;                        ///< Polynomial order (linear)
+  constexpr static size_t numComponentsPerShape = 1;
 
   /**
    * @brief Get parametric coordinates of element nodes
@@ -465,6 +718,7 @@ struct QuadraticTetrahedronShape {
   constexpr static size_t NumDofHolders[2] = {4, 6};             ///< 4 vertices, 6 edges
   constexpr static size_t DofsPerHolder[2] = {1, 1};             ///< 1 DOF per vertex/edge
   constexpr static size_t Order = 2;                             ///< Polynomial order (quadratic)
+  constexpr static size_t numComponentsPerShape = 1;
 
   /**
    * @brief Get parametric coordinates of element nodes

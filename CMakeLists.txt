@@ -17,6 +17,7 @@ option(MeshFields_ALWAYS_CHECK_GIT
   ${MeshFields_IS_TOP_LEVEL})
 
 find_package(Kokkos REQUIRED)
+find_package(KokkosKernels REQUIRED)
 find_package(Omega_h REQUIRED)
 find_package(MPI REQUIRED)
 
@@ -71,6 +72,7 @@ target_include_directories(meshfields
   "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(meshfields INTERFACE Kokkos::kokkos)
 target_link_libraries(meshfields INTERFACE Omega_h::omega_h)
+target_link_libraries(meshfields INTERFACE Kokkos::kokkoskernels)
 
 #enable/disable exceptions
 option(MeshFields_USE_EXCEPTIONS "Enable throwing exceptions" ON)
@@ -234,6 +236,7 @@ meshfields_add_exe(IntegratorMeasure test/testIntegratorMeasure.cpp)
 meshfields_add_exe(Interpolate test/testInterpolate.cpp)
 meshfields_add_exe(OmegahMappedElement test/testOmegahMappedElement.cpp)
 meshfields_add_exe(OmegahThwaitesSprAdapt test/testSprThwaitesAdapt.cpp)
+meshfields_add_exe(Nedelec test/testNedelec.cpp)
 
 if(MeshFields_USE_Cabana)
   meshfields_add_exe(ControllerPerformance test/testControllerPerformance.cpp)
@@ -261,6 +264,7 @@ test_func(OmegahTetTest ./OmegahTetTest)
 test_func(IntegratorMeasure ./IntegratorMeasure)
 test_func(Interpolate ./Interpolate)
 test_func(OmegahMappedElement ./OmegahMappedElement)
+test_func(Nedelec ./Nedelec)
 if(MeshFields_USE_EXCEPTIONS)
   # exception caught - no error
   test_func(ExceptionTest ./ExceptionTest)
