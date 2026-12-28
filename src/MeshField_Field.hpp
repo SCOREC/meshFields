@@ -139,7 +139,9 @@ public:
   }
 
   void serialize_impl(Kokkos::View<base_type *> &serial) const {
-    assert(serial.size() == totalSize());
+    if (serial.size() != totalSize())
+      fail("Field::serialize expected a view of size %zu, got %zu\n",
+           totalSize(), serial.size());
     Kokkos::parallel_for(
         "field serializer", serial.size(),
         KOKKOS_CLASS_LAMBDA(const int index) {
@@ -185,8 +187,6 @@ public:
    * @param serial (in/out) the Kokkow View to copy into
    */
   void serialize(Kokkos::View<base_type *> &serial) const {
-    const size_t N = totalSize();
-    assert(N == serial.size());
     serialize_impl(serial);
   }
 
@@ -199,7 +199,9 @@ public:
    */
   void deserialize(const Kokkos::View<const base_type *> &serialized) {
     const size_t N = totalSize();
-    assert(N == serialized.size());
+    if (N != serialized.size())
+      fail("Field::deserialize expected a view of size %zu, got %zu\n", N,
+           serialized.size());
     Kokkos::parallel_for(
         "field deserializer", N, KOKKOS_CLASS_LAMBDA(const int index) {
           auto serialized_data = serialized;

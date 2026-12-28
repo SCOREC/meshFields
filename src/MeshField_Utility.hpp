@@ -29,7 +29,8 @@ template <std::size_t RANK, class T>
 Kokkos::Array<int64_t, RANK>
 to_kokkos_array(const std::initializer_list<T> &item) {
   // Convert initializer_list to a Kokkos::Array<RANK>
-  assert(std::is_integral<T>::value);
+  if constexpr (!std::is_integral<T>::value)
+    MeshField::fail("to_kokkos_array requires integral indices\n");
   Kokkos::Array<int64_t, RANK> rt{};
   auto x = item.begin();
   for (std::size_t i = 0; i < RANK; i++) {

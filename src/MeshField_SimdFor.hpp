@@ -88,8 +88,9 @@ void simd_parallel_for(const std::initializer_list<IS> &start_init,
   static_assert(std::is_integral<IE>::value, "Integral required\n");
   constexpr std::size_t RANK =
       MeshFieldUtil::function_traits<FunctorType>::arity;
-  assert(start_init.size() >= RANK);
-  assert(end_init.size() >= RANK);
+  if (start_init.size() < RANK || end_init.size() < RANK)
+    fail("simd_parallel_for requires at least %zu start and end indices\n",
+         RANK);
   Kokkos::Array<int64_t, RANK> a_start =
       MeshFieldUtil::to_kokkos_array<RANK>(start_init);
   Kokkos::Array<int64_t, RANK> a_end =
