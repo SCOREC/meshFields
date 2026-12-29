@@ -10,6 +10,7 @@
 #include <typeinfo> // typeid
 #include <vector>
 
+#include "MeshField_Fail.hpp"
 #include "MeshField_Macros.hpp"
 #include <Kokkos_Core.hpp>
 
@@ -88,13 +89,18 @@ private:
     return std::tuple<Kokkos::View<Tx>...>{create_view<Tx>("view", dims)...};
   }
 
+  static void checkRank(int rank) {
+    if (rank < 0 || rank > MAX_RANK)
+      fail("KokkosController rank %d must be between 0 and %d\n", rank,
+           MAX_RANK);
+  }
+
   template <typename Tx>
   Kokkos::View<Tx, MemorySpace> create_view(std::string tag,
                                             std::vector<int> &dims) {
     int rank = Kokkos::View<Tx>::rank;
     int dynamic = Kokkos::View<Tx>::rank_dynamic;
-    assert(rank <= MAX_RANK);
-    assert(rank >= 0);
+    checkRank(rank);
 
     if (rank == 0)
       return Kokkos::View<Tx, MemorySpace>(tag);
@@ -135,8 +141,7 @@ private:
     int total_rank = Kokkos::View<T1>::rank;
     int dynamic_rank = Kokkos::View<T1>::rank_dynamic;
     const int static_rank = total_rank - dynamic_rank;
-    assert(total_rank <= MAX_RANK);
-    assert(total_rank >= 0);
+    checkRank(total_rank);
 
     switch (static_rank) {
     case 1:
@@ -210,10 +215,12 @@ public:
    * So in the above 'Tx' example, size(0,2) == 3.
    */
   int size(int type_index, int dimension_index) const {
-    assert(type_index >= 0);
-    assert(type_index < num_types);
-    assert(dimension_index >= 0);
-    assert(dimension_index < MAX_RANK);
+    if (type_index < 0 || type_index >= num_types)
+      fail("KokkosController::size type index %d is outside [0, %d)\n",
+           type_index, num_types);
+    if (dimension_index < 0 || dimension_index >= MAX_RANK)
+      fail("KokkosController::size dimension index %d is outside [0, %d)\n",
+           dimension_index, MAX_RANK);
     return extent_sizes[type_index][dimension_index];
   }
 

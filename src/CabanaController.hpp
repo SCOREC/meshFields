@@ -127,7 +127,9 @@ private:
     // So we only need to know extent.
     // Cabana SoA only supports up to 3 additional ranks...
     std::size_t rank = std::rank<T1>{};
-    assert(rank < MAX_RANK);
+    if (rank >= MAX_RANK)
+      fail("CabanaController member rank %zu must be less than %d\n", rank,
+           MAX_RANK);
     switch (rank) {
     case 3:
       extent_sizes[theta][3] = (int)std::extent<T1, 2>::value;
@@ -181,8 +183,9 @@ public:
 
   int size(int i, int j) const {
     // returns slice dimensions.
-    assert(j >= 0);
-    assert(j <= MAX_RANK);
+    if (j < 0 || j >= MAX_RANK)
+      fail("CabanaController::size dimension index %d is outside [0, %d)\n", j,
+           MAX_RANK);
     if (j == 0)
       return this->tuples(i);
     else

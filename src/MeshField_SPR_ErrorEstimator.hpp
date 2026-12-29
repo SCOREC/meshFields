@@ -178,9 +178,10 @@ public:
     const size_t numPtsPerElem = p.extent(0);
     // FIXME eps isn't a ShapeField so we can't call
     //       omf.triangleLocalPointEval.  For now, just get
-    //       the value from the element and assert that there is
+    //       the value from the element and require
     //       one integration point per element.
-    assert(numPtsPerElem == 1);
+    if (numPtsPerElem != 1)
+      fail("SPR::Error::atPoints requires one integration point per element\n");
     const auto [shp, map] = Omegah::getTriangleElement<std::remove_reference_t<decltype(estimation.eps_star)>::Order>(estimation.mesh);
     FieldElement estimationField(estimation.mesh.nelems(), estimation.eps_star, shp, map);
     auto eps_star_atPts =

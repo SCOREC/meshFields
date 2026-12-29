@@ -18,7 +18,9 @@ void parallel_reduce(ExecutionSpace, std::string tag,
   constexpr auto funcRank =
       MeshFieldUtil::function_traits<FunctorType>::arity - reducer_count;
 
-  assert(start.size() == end.size());
+  if (start.size() != end.size())
+    fail("parallel_reduce start and end sizes differ (%zu and %zu)\n",
+         start.size(), end.size());
   if constexpr (funcRank <= 1) {
     Kokkos::RangePolicy<ExecutionSpace> policy((*start.begin()),
                                                (*end.begin()));

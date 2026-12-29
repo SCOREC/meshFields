@@ -21,9 +21,11 @@ void parallel_for(const std::initializer_list<IS> &start,
                   const std::initializer_list<IE> &end,
                   const FunctorType &vectorKernel, std::string tag) {
   using ExecutionSpace = Controller::ExecutionSpace;
-  if constexpr (checkController<Controller, KokkosController>::value || forceKokkos) {
-    constexpr auto funcRank = MeshFieldUtil::function_traits<FunctorType>::arity;
-    assert(funcRank >= 1);
+  constexpr auto funcRank = MeshFieldUtil::function_traits<FunctorType>::arity;
+  if constexpr (funcRank == 0) {
+    fail("parallel_for requires at least one index argument\n");
+  } else if constexpr (checkController<Controller, KokkosController>::value ||
+                       forceKokkos) {
     Kokkos::Array<int64_t, funcRank> a_start =
 	    MeshFieldUtil::to_kokkos_array<funcRank>(start);
     Kokkos::Array<int64_t, funcRank> a_end =
